@@ -23,6 +23,13 @@ and [wolfSSL](../vendor/wolfssl/LICENSING).
 It does not require Go or the Hysteria reference submodule.
 For AddressSanitizer and UndefinedBehaviorSanitizer, use a separate native Debug build without the static toolchain.
 
+## Check the C client
+
+Initialize the C submodules above and install CMake, Ninja, Clang, clang-format and clang-tidy (tested with LLVM 19).
+From the repository root, run `cmake -P cmake/lint.cmake`.
+This checks formatting and runs static analysis with native compile commands in `build/lint/`.
+Warnings in project code fail the check. The OpenWrt build does not require these lint tools.
+
 ## OpenWrt on ARMv7
 
 For a 32-bit ARMv7-A Linux system, use Zig as the C cross-compiler instead of `musl-gcc`.
