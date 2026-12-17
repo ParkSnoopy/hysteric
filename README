@@ -30,3 +30,7 @@ It uses one fixed UDP port. It does not support port hopping, Brutal
 congestion control, Salamander or Gecko.
 
 See docs/PROTOCOL.md for the wire protocol.
+
+Build both OpenWrt packages in build/apk/ from the project root:
+
+    cmake -P cmake/apk.cmake

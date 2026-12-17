@@ -54,19 +54,17 @@ On the router, check `ubus call system board`, `grep DISTRIB_ARCH /etc/openwrt_r
 The generic CPU name from `apk --print-arch` does not identify the OpenWrt package feed.
 Disable software and hardware flow offloading in the firewall settings.
 
-On an x86-64 Linux development machine, build the ARMv7 executable above.
-Download the matching ImageBuilder and `sha256sums` from the [OpenWrt target directory](https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv7/).
-Check the archive against the published SHA-256 checksum.
-From the repository root, use the following commands for this target:
+On x86-64 Linux, use CMake 3.21 or later, Git, Ninja, Zig, GNU Make, binutils and tar with zstd support.
+Run these commands from the repository root:
 
 ```sh
-mkdir -p build/25/ib
-tar -xf openwrt-imagebuilder-25.12.6-armsr-armv7.Linux-x86_64.tar.zst -C build/25/ib --strip-components=1
-make -C openwrt
+cmake -P cmake/apk.cmake
 sha256sum build/apk/*.apk
 ```
 
-For another compatible ARMv7-A target, set `IMAGEBUILDER` to its absolute directory when you run `make`.
+The script initializes missing C submodules and builds the ARMv7 client and both packages.
+It downloads the [OpenWrt ImageBuilder](https://downloads.openwrt.org/releases/25.12.6/targets/armsr/armv7/) and checks its SHA-256 hash before extraction.
+To use a local ImageBuilder for a compatible ARMv7-A target, set the `IMAGEBUILDER` environment variable to its absolute directory.
 The build reads the package architecture from the ImageBuilder. It does not change the CPU instructions.
 
 Copy both packages from `build/apk/` to `/tmp/` on the router.
