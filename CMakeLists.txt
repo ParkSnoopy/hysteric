@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
+# Project license: GPL-3.0-only. The hysteria submodule retains its MIT license.
 project(hysteric LANGUAGES C)
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
