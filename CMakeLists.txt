@@ -8,7 +8,13 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
       CACHE STRING "Build type" FORCE)
 endif()
 
-add_executable(hysteric src/main.c)
+include(cmake/dependencies.cmake)
+add_executable(hysteric src/main.c src/relay.c src/socks.c)
+target_link_libraries(hysteric PRIVATE transport nghttp3_static)
+target_compile_definitions(hysteric PRIVATE _GNU_SOURCE _POSIX_C_SOURCE=200809L)
+
+target_link_options(hysteric PRIVATE -Wl,--gc-sections
+                    $<$<NOT:$<CONFIG:Debug>>:-s>)
 set_target_properties(
   hysteric
   PROPERTIES C_STANDARD 23
@@ -23,7 +29,6 @@ target_compile_options(
           -Wconversion
           -Wformat=2
           -Werror=format-security
-          -fstack-protector-strong
           $<$<CONFIG:Debug>:-fsanitize=address,undefined>
           $<$<CONFIG:Debug>:-fno-sanitize-recover=all>
           $<$<CONFIG:Debug>:-fno-omit-frame-pointer>)
