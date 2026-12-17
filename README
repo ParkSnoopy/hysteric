@@ -1,0 +1,32 @@
+Hysteric is a Hysteria 2 client for OpenWrt, written in C.
+It routes LAN traffic through a Hysteria 2 server without requiring
+proxy settings on each device.
+
+OpenWrt setup
+
+The packages target OpenWrt 25.12.6 on ARMv7. See docs/CLIENT.md for
+architecture checks and APK installation instructions.
+
+1. Install hysteric and luci-app-hysteric on the router.
+2. Disable software and hardware flow offloading in the firewall.
+3. Open Services / Hysteric in LuCI.
+4. Enter the server address, UDP port, username and password.
+5. Set the TLS server name and trusted certificate if needed.
+6. Select a trusted LAN device under Routing. Check the DNS server.
+7. Select Save & Apply, then Connect.
+8. Test DNS and HTTPS from a LAN device before enabling Connect on boot.
+
+If the tunnel fails, the router blocks traffic that would use it.
+Select Disconnect to restore direct access.
+
+Hysteria 2 support
+
+Hysteric implements the client side of Hysteria 2 over direct QUIC.
+It uses TLS 1.3, checks the server certificate and authenticates over
+HTTP/3. TCP streams and UDP datagrams share one QUIC connection.
+
+The gateway proxies IPv4 TCP, UDP and DNS. It blocks external IPv6.
+It uses one fixed UDP port. It does not support port hopping, Brutal
+congestion control, Salamander or Gecko.
+
+See docs/PROTOCOL.md for the wire protocol.
