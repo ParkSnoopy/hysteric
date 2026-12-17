@@ -26,10 +26,18 @@ static int port_number(const char *str) {
 }
 
 int main(int argc, char **argv) {
+  bool gateway = argc > 1 && !strcmp(argv[1], "--tproxy");
+  const char *dns = NULL;
+  if (gateway && argc >= 3) {
+    dns = argv[2];
+    argv += 2;
+    argc -= 2;
+  }
   const char *auth = getenv("HYSTERIC_AUTH");
   if (argc < 4 || argc > 6 || !auth || !*auth || strlen(auth) > 4096 ||
       strpbrk(auth, "\r\n") || !port_number(argv[2]) || !port_number(argv[3])) {
-    fputs("Set HYSTERIC_AUTH. Usage: hysteric HOST PORT SOCKS_PORT [TLS_NAME "
+    fputs("Set HYSTERIC_AUTH. Usage: hysteric [--tproxy DNS_IPV4] HOST PORT "
+          "LOCAL_PORT [TLS_NAME "
           "[CA_FILE]]\n",
           stderr);
     return 2;
@@ -42,6 +50,9 @@ int main(int argc, char **argv) {
                       .auth = auth,
                       .ca = argc > 5 ? argv[5]
                                      : "/etc/ssl/certs/ca-certificates.crt"};
+  signal(SIGPIPE, SIG_IGN);
+  if (gateway)
+    return transparent(&s, (uint16_t)port_number(argv[3]), dns);
   struct sockaddr_in addr = {.sin_family = AF_INET,
                              .sin_port = htons((uint16_t)port_number(argv[3])),
                              .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -52,7 +63,6 @@ int main(int argc, char **argv) {
     perror("SOCKS5 listen");
     return 1;
   }
-  signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, reap);
   pid_t parent = getpid();
   for (;;) {

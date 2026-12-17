@@ -14,8 +14,18 @@
 #include <wolfssl/options.h>
 #include <wolfssl/ssl.h>
 
-enum { WINDOW = 131072, FRAME = 1100 };
-enum phase { HANDSHAKE, AUTH, ACCEPTED, CONNECTING, RELAY, DONE, FAILED };
+enum { WINDOW = 65536, FRAME = 1100 };
+enum phase { HANDSHAKE, AUTH, ACCEPTED, CONNECTING, RELAY, FAILED };
+struct flow {
+  int fd;
+  int64_t stream;
+  bool ready, eof, fin, failed, closed;
+  uint64_t deadline;
+  // ngtcp2 borrows sent bytes until it acknowledges their offsets.
+  uint8_t tx[WINDOW], rx[WINDOW];
+  uint64_t acked, sent, end;
+  size_t start, used;
+};
 struct connection {
   struct session *s;
   int fd;
@@ -26,18 +36,15 @@ struct connection {
   ngtcp2_path path;
   struct sockaddr_storage local, remote;
   enum phase phase;
-  bool ok, udp, eof, ready;
-  uint64_t drain_until;
-  int64_t stream, auth;
-  // ngtcp2 borrows sent bytes until it acknowledges their offsets.
-  uint8_t tx[WINDOW];
-  uint64_t acked, sent, end;
-  uint8_t response[6200];
-  size_t used;
+  bool ok, udp, ready;
+  int64_t auth;
+  struct flow *flows[FLOWS];
+  unsigned next;
   uint8_t packet[MESSAGE], frame[FRAME];
   size_t pending, cursor, header;
   uint16_t sequence;
   struct {
+    uint32_t session;
     uint16_t id, offset[255], length[255];
     uint8_t count, received, data[MESSAGE];
     size_t size;
@@ -92,7 +99,10 @@ static int field(const uint8_t *p, size_t n, size_t *i, size_t max,
 }
 
 static void udp_prepare(struct connection *c) {
-  size_t n = udp_read(c->s, c->packet);
+  uint32_t id = 1;
+  size_t n = c->s->gateway
+                 ? intercept(c->s, c->packet, &id, now() / NGTCP2_SECONDS)
+                 : udp_read(c->s, c->packet);
   if (!n)
     return;
   uint8_t *p = c->frame;
@@ -100,7 +110,8 @@ static void udp_prepare(struct connection *c) {
   if (c->header >= FRAME)
     return;
   size_t chunk = FRAME - c->header;
-  p[3] = 1;
+  id = htonl(id);
+  memcpy(p, &id, sizeof id);
   p[6] = 0;
   p[7] = (uint8_t)((n + chunk - 1) / chunk);
   if (!++c->sequence)
@@ -111,10 +122,23 @@ static void udp_prepare(struct connection *c) {
   c->cursor = 0;
 }
 
+static void forward_udp(struct session *s, uint32_t id, const char *addr,
+                        const uint8_t *p, size_t n) {
+  if (s->gateway)
+    deliver(s, id, addr, p, n, now() / NGTCP2_SECONDS);
+  else
+    udp_reply(s, addr, p, n);
+}
+
 static int datagram(ngtcp2_conn *, uint32_t, const uint8_t *p, size_t n,
                     void *arg) {
   struct connection *c = arg;
-  if (!c->ready || c->s->udp < 0 || n < 9 || memcmp(p, "\0\0\0\1", 4))
+  if (!c->ready || c->s->udp < 0 || n < 9)
+    return 0;
+  uint32_t session;
+  memcpy(&session, p, sizeof session);
+  session = ntohl(session);
+  if (!c->s->gateway && session != 1)
     return 0;
   size_t i = 8, len;
   if (field(p, n, &i, ADDRESS, &len) != 1 || !len || n - i <= len ||
@@ -129,12 +153,14 @@ static int datagram(ngtcp2_conn *, uint32_t, const uint8_t *p, size_t n,
   if (!count || index >= count || n > MESSAGE)
     return 0;
   if (count == 1) {
-    udp_reply(c->s, addr, p + i, n);
+    forward_udp(c->s, session, addr, p + i, n);
     return 0;
   }
   uint16_t id = (uint16_t)(p[4] * 256 + p[5]);
-  if (c->parts.id != id || c->parts.count != count) {
+  if (c->parts.session != session || c->parts.id != id ||
+      c->parts.count != count) {
     memset(&c->parts, 0, sizeof c->parts);
+    c->parts.session = session;
     c->parts.id = id;
     c->parts.count = count;
     memcpy(c->parts.addr, addr, len + 1);
@@ -153,13 +179,13 @@ static int datagram(ngtcp2_conn *, uint32_t, const uint8_t *p, size_t n,
       memcpy(buf + off, c->parts.data + c->parts.offset[j], c->parts.length[j]);
       off += c->parts.length[j];
     }
-    udp_reply(c->s, addr, buf, off);
+    forward_udp(c->s, session, addr, buf, off);
   }
   return 0;
 }
 
 static int ready(struct connection *c) {
-  if (reply(c->s, 0))
+  if (!c->s->gateway && reply(c->s, 0))
     return -1;
   c->ready = true;
   c->phase = RELAY;
@@ -167,70 +193,72 @@ static int ready(struct connection *c) {
   return 0;
 }
 
-static int output(int fd, const uint8_t *p, size_t n) {
-  while (n) {
-    ssize_t w = send(fd, p, n, 0);
-    if (w <= 0)
-      return -1;
-    p += w;
-    n -= (size_t)w;
+static int tcp_receive(struct connection *c, struct flow *f, const uint8_t *p,
+                       size_t n) {
+  if (n > WINDOW - f->used)
+    return -1;
+  if (f->start + f->used + n > WINDOW) {
+    memmove(f->rx, f->rx + f->start, f->used);
+    f->start = 0;
   }
-  return 0;
-}
-static int tcp_receive(struct connection *c, const uint8_t *p, size_t n) {
-  if (c->phase == CONNECTING) {
-    size_t take = sizeof c->response - c->used;
-    if (take > n)
-      take = n;
-    if (take)
-      memcpy(c->response + c->used, p, take);
-    c->used += take;
+  if (n)
+    memcpy(f->rx + f->start + f->used, p, n);
+  f->used += n;
+  if (!f->ready) {
     size_t i = 1, len;
     for (unsigned k = 0; k < 2; k++) {
-      int rc = field(c->response, c->used, &i, k ? 4096 : 2048, &len);
+      int rc = field(f->rx, f->used, &i, k ? 4096 : 2048, &len);
       if (rc <= 0)
         return rc;
       i += len;
     }
-    if (c->response[0] || ready(c))
+    if (f->rx[0] || (!c->s->gateway && ready(c)))
       return -1;
-    if (output(c->s->control, c->response + i, c->used - i))
-      return -1;
-    p += take;
-    n -= take;
+    f->ready = true;
+    f->start = i;
+    f->used -= i;
+    ngtcp2_conn_extend_max_stream_offset(c->q, f->stream, i);
   }
-  return output(c->s->control, p, n);
+  f->deadline = 0;
+  return 0;
 }
 static int stream_data(ngtcp2_conn *q, uint32_t flags, int64_t id, uint64_t,
-                       const uint8_t *p, size_t n, void *arg, void *) {
+                       const uint8_t *p, size_t n, void *arg, void *user) {
   struct connection *c = arg;
   int fin = (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0;
-  if (id == c->stream) {
-    c->drain_until = 0;
-    if (tcp_receive(c, p, n))
-      return NGTCP2_ERR_CALLBACK_FAILURE;
+  if (user) {
+    struct flow *f = user;
+    if (tcp_receive(c, f, p, n) || (fin && !f->ready))
+      f->failed = true;
     if (fin)
-      c->phase = c->ready ? DONE : FAILED;
-  } else if (nghttp3_conn_read_stream2(c->h, id, p, n, fin, now()) < 0)
-    return NGTCP2_ERR_CALLBACK_FAILURE;
-  ngtcp2_conn_extend_max_stream_offset(q, id, n);
+      f->fin = true;
+  } else if (id == c->auth || (id & 2)) {
+    if (nghttp3_conn_read_stream2(c->h, id, p, n, fin, now()) < 0)
+      return NGTCP2_ERR_CALLBACK_FAILURE;
+    ngtcp2_conn_extend_max_stream_offset(q, id, n);
+  }
   ngtcp2_conn_extend_max_offset(q, n);
   return 0;
 }
 static int ack(ngtcp2_conn *, int64_t id, uint64_t off, uint64_t n, void *arg,
-               void *) {
+               void *user) {
   struct connection *c = arg;
-  if (id == c->stream)
-    c->acked = off + n;
-  else if (nghttp3_conn_add_ack_offset(c->h, id, n))
+  if (user)
+    ((struct flow *)user)->acked = off + n;
+  else if ((id == c->auth || (id & 2)) &&
+           nghttp3_conn_add_ack_offset(c->h, id, n))
     return NGTCP2_ERR_CALLBACK_FAILURE;
   return 0;
 }
 static int closed(ngtcp2_conn *, uint32_t, int64_t id, uint64_t code, void *arg,
-                  void *) {
+                  void *user) {
   struct connection *c = arg;
-  if (id == c->stream)
-    c->phase = c->ready && !code ? DONE : FAILED;
+  if (user) {
+    struct flow *f = user;
+    f->closed = f->fin = true;
+    if (code || !f->ready)
+      f->failed = true;
+  }
   if (id == c->auth && c->phase == AUTH)
     c->phase = FAILED;
   return 0;
@@ -289,6 +317,22 @@ static int authenticate(struct connection *c) {
       c->h, c->auth, fields, sizeof fields / sizeof *fields, NULL, NULL);
 }
 
+static int open_flow(struct connection *c, unsigned slot, int fd) {
+  struct flow *f = calloc(1, sizeof *f);
+  if (!f || ngtcp2_conn_open_bidi_stream(c->q, &f->stream, f)) {
+    free(f);
+    return -1;
+  }
+  c->flows[slot] = f;
+  f->fd = fd;
+  f->deadline = now() + 15 * NGTCP2_SECONDS;
+  f->tx[0] = 0x44;
+  f->tx[1] = 1;
+  f->end = 2 + put_address(f->tx + 2, c->s->target);
+  f->tx[f->end++] = 0;
+  return 0;
+}
+
 static int begin(struct connection *c) {
   if (c->s->udp >= 0) {
     if (!c->udp || ngtcp2_conn_get_remote_transport_params2(c->q)
@@ -298,14 +342,8 @@ static int begin(struct connection *c) {
     }
     return ready(c);
   }
-  if (ngtcp2_conn_open_bidi_stream(c->q, &c->stream, NULL))
-    return -1;
-  c->tx[0] = 0x44;
-  c->tx[1] = 1;
-  c->end = 2 + put_address(c->tx + 2, c->s->target);
-  c->tx[c->end++] = 0;
   c->phase = CONNECTING;
-  return 0;
+  return open_flow(c, 0, c->s->control);
 }
 
 static int setup(struct connection *c, WOLFSSL_CTX *ctx) {
@@ -428,25 +466,90 @@ static ngtcp2_ssize compose(struct connection *c, uint8_t *buf, size_t cap,
       c->pending -= size;
       c->frame[6]++;
     }
-  } else if (c->sent < c->end) {
-    size_t pos = c->sent % WINDOW, size = WINDOW - pos;
-    if (size > c->end - c->sent)
-      size = (size_t)(c->end - c->sent);
-    n = ngtcp2_conn_write_stream(c->q, NULL, NULL, buf, cap, &used, 0,
-                                 c->stream, c->tx + pos, size, ts);
-    if (used >= 0)
-      c->sent += (uint64_t)used;
-  } else
+  } else {
+    for (unsigned i = 0; i < FLOWS; i++) {
+      struct flow *f = c->flows[c->next++ % FLOWS];
+      if (!f || f->fin || f->failed || f->sent == f->end)
+        continue;
+      size_t pos = f->sent % WINDOW, size = WINDOW - pos;
+      if (size > f->end - f->sent)
+        size = (size_t)(f->end - f->sent);
+      n = ngtcp2_conn_write_stream(c->q, NULL, NULL, buf, cap, &used, 0,
+                                   f->stream, f->tx + pos, size, ts);
+      if (n == NGTCP2_ERR_STREAM_DATA_BLOCKED)
+        continue;
+      if (n == NGTCP2_ERR_STREAM_SHUT_WR || n == NGTCP2_ERR_STREAM_NOT_FOUND) {
+        f->failed = true;
+        continue;
+      }
+      if (used >= 0)
+        f->sent += (uint64_t)used;
+      return n;
+    }
     return ngtcp2_conn_write_pkt(c->q, NULL, NULL, buf, cap, ts);
+  }
   if (n == NGTCP2_ERR_STREAM_DATA_BLOCKED)
     return ngtcp2_conn_write_pkt(c->q, NULL, NULL, buf, cap, ts);
   return n;
 }
 
+static void pump(struct connection *c, struct flow *f, short events) {
+  struct gateway *g = c->s->gateway;
+  if (events & (POLLERR | POLLNVAL)) {
+    f->failed = true;
+    return;
+  }
+  if ((events & POLLOUT) && f->used && f->ready) {
+    ssize_t n = send(f->fd, f->rx + f->start, f->used, MSG_DONTWAIT);
+    if (n > 0) {
+      f->used -= (size_t)n;
+      f->start += (size_t)n;
+      if (g)
+        g->download += (size_t)n;
+      if (!f->closed)
+        ngtcp2_conn_extend_max_stream_offset(c->q, f->stream, (size_t)n);
+    } else if (errno != EAGAIN && errno != EINTR)
+      f->failed = true;
+  }
+  if ((events & (POLLIN | POLLHUP)) && !f->eof && !f->fin) {
+    size_t pos = f->end % WINDOW, space = WINDOW - (size_t)(f->end - f->acked);
+    if (space > WINDOW - pos)
+      space = WINDOW - pos;
+    if (!space)
+      return;
+    ssize_t n = recv(f->fd, f->tx + pos, space, MSG_DONTWAIT);
+    if (n > 0) {
+      f->end += (size_t)n;
+      if (g)
+        g->upload += (size_t)n;
+    } else if (!n)
+      f->eof = true;
+    else if (errno != EAGAIN && errno != EINTR)
+      f->failed = true;
+  } else if (events & POLLHUP)
+    f->failed = true;
+}
+
+static void report(struct gateway *g, uint64_t seconds) {
+  if (!g->started)
+    g->started = seconds;
+  FILE *out = fopen("/var/run/hysteric/status.new", "w");
+  if (!out)
+    return;
+  int bytes = fprintf(
+      out, "{\"pid\":%ld,\"uptime\":%llu,\"upload\":%llu,\"download\":%llu}\n",
+      (long)getpid(), (unsigned long long)(seconds - g->started),
+      (unsigned long long)g->upload, (unsigned long long)g->download);
+  if (!fclose(out) && bytes > 0)
+    rename("/var/run/hysteric/status.new", "/var/run/hysteric/status");
+}
+
 static int run(struct connection *c) {
   struct session *s = c->s;
+  uint64_t update = 0;
+  bool reporting = s->gateway && getenv("HYSTERIC_STATUS");
   uint8_t buf[65536];
-  while (c->phase != DONE && c->phase != FAILED) {
+  while (c->phase != FAILED) {
     if (c->phase == HANDSHAKE && ngtcp2_conn_get_handshake_completed2(c->q) &&
         authenticate(c))
       return -1;
@@ -467,22 +570,57 @@ static int run(struct connection *c) {
     ngtcp2_conn_update_pkt_tx_time(c->q, ts);
     uint64_t expiry = ngtcp2_conn_get_expiry2(c->q);
     ts = now();
+    if (reporting && c->ready) {
+      if (ts >= update) {
+        report(s->gateway, ts / NGTCP2_SECONDS);
+        update = ts + 2 * NGTCP2_SECONDS;
+      }
+      if (expiry > update)
+        expiry = update;
+    }
     // Upstream closes both directions on FIN. Drain replies after local EOF.
-    if (c->eof && c->acked == c->end) {
-      if (!c->drain_until)
-        c->drain_until = ts + 2 * NGTCP2_SECONDS;
-      if (ts >= c->drain_until)
-        return 0;
-      if (expiry > c->drain_until)
-        expiry = c->drain_until;
+    struct pollfd fds[3 + FLOWS] = {
+        {c->fd, POLLIN, 0},
+        {c->ready && s->udp >= 0 ? s->control : -1, POLLIN, 0},
+        {c->ready && !c->pending ? s->udp : -1, POLLIN, 0}};
+    unsigned slot = FLOWS;
+    for (unsigned i = 0; i < FLOWS; i++) {
+      struct flow *f = c->flows[i];
+      fds[3 + i].fd = -1;
+      if (!f) {
+        slot = i;
+        continue;
+      }
+      if (f->eof && f->acked == f->end && !f->deadline && !f->used)
+        f->deadline = ts + 2 * NGTCP2_SECONDS;
+      if (f->failed || (f->fin && !f->used) ||
+          (f->deadline && ts >= f->deadline)) {
+        if (!s->gateway)
+          return f->failed || !f->ready ? -1 : 0;
+        if (!f->closed) {
+          if (ngtcp2_conn_set_stream_user_data(c->q, f->stream, NULL) ||
+              ngtcp2_conn_shutdown_stream(c->q, 0, f->stream, 0))
+            return -1;
+        }
+        close(f->fd);
+        free(f);
+        c->flows[i] = NULL;
+        slot = i;
+        expiry = ts;
+        continue;
+      }
+      if (f->deadline && expiry > f->deadline)
+        expiry = f->deadline;
+      short events = 0;
+      if (f->ready && !f->eof && !f->fin && f->end - f->acked < WINDOW)
+        events |= POLLIN;
+      if (f->ready && f->used)
+        events |= POLLOUT;
+      if (events)
+        fds[i + 3] = (struct pollfd){f->fd, events, 0};
     }
     uint64_t ms = expiry <= ts ? 0 : 1 + (expiry - ts) / NGTCP2_MILLISECONDS;
-    size_t space = WINDOW - (size_t)(c->end - c->acked);
-    struct pollfd fds[] = {
-        {c->fd, POLLIN, 0},
-        {c->ready && !c->eof && space ? s->control : -1, POLLIN, 0},
-        {c->ready && !c->pending ? s->udp : -1, POLLIN, 0}};
-    if (poll(fds, 3, ms > 10000 ? 10000 : (int)ms) < 0) {
+    if (poll(fds, 3 + FLOWS, ms > 10000 ? 10000 : (int)ms) < 0) {
       if (errno == EINTR)
         continue;
       return -1;
@@ -501,18 +639,15 @@ static int run(struct connection *c) {
         return -1;
       }
     }
+    for (unsigned i = 0; i < FLOWS; i++)
+      if (fds[i + 3].revents)
+        pump(c, c->flows[i], fds[i + 3].revents);
     if (fds[1].revents) {
-      if (s->udp >= 0)
+      if (!s->gateway)
         return 0;
-      size_t pos = c->end % WINDOW;
-      if (space > WINDOW - pos)
-        space = WINDOW - pos;
-      ssize_t n = recv(s->control, c->tx + pos, space, 0);
-      if (n < 0)
-        return -1;
-      if (!n)
-        c->eof = true;
-      c->end += (uint64_t)n;
+      int fd = accept_flow(s);
+      if (fd >= 0 && (slot == FLOWS || open_flow(c, slot, fd)))
+        close(fd);
     }
     if (fds[2].revents)
       udp_prepare(c);
@@ -521,17 +656,17 @@ static int run(struct connection *c) {
         ngtcp2_conn_handle_expiry(c->q, ts))
       return -1;
   }
-  return c->phase == DONE ? 0 : -1;
+  return -1;
 }
 
 int relay(struct session *s) {
-  struct connection c = {.s = s, .fd = -1, .stream = -1, .auth = -1};
+  struct connection c = {.s = s, .fd = -1, .auth = -1};
   struct timeval timeout = {.tv_sec = 15};
   if (setsockopt(s->control, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout))
     return 1;
   WOLFSSL_CTX *ctx = wolfSSL_CTX_new(wolfTLSv1_3_client_method());
   int failed = !ctx || setup(&c, ctx) || run(&c);
-  if (!c.ready)
+  if (!c.ready && !s->gateway)
     reply(s, 1);
   if (c.q) {
     if (c.ready) {
@@ -545,6 +680,14 @@ int relay(struct session *s) {
     }
     ngtcp2_conn_del(c.q);
   }
+  for (unsigned i = 0; i < FLOWS; i++)
+    if (c.flows[i]) {
+      if (s->gateway)
+        close(c.flows[i]->fd);
+      free(c.flows[i]);
+    }
+  if (c.fd >= 0)
+    close(c.fd);
   if (c.h)
     nghttp3_conn_del(c.h);
   wolfSSL_free(c.tls);

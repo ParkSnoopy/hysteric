@@ -9,7 +9,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 include(cmake/dependencies.cmake)
-add_executable(hysteric src/main.c src/relay.c src/socks.c)
+add_executable(hysteric src/main.c src/relay.c src/socks.c src/tproxy.c)
 target_link_libraries(hysteric PRIVATE transport nghttp3_static)
 target_compile_definitions(hysteric PRIVATE _GNU_SOURCE _POSIX_C_SOURCE=200809L)
 
