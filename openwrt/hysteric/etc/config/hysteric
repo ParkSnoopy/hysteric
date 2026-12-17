@@ -1,0 +1,5 @@
+config gateway 'main'
+	option boot '0'
+	option device 'br-lan'
+	option port '443'
+	option dns '1.1.1.1'

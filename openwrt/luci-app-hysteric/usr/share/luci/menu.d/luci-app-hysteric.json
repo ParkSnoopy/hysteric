@@ -1,0 +1,8 @@
+{
+  "admin/services/hysteric": {
+    "title": "Hysteric",
+    "order": 60,
+    "action": { "type": "view", "path": "hysteric" },
+    "depends": { "acl": [ "luci-app-hysteric" ], "uci": { "hysteric": true } }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "luci-app-hysteric": {
+    "description": "Manage the Hysteric gateway and its credentials",
+    "read": {
+      "uci": [ "hysteric" ],
+      "ubus": { "file": [ "exec" ] },
+      "file": { "/etc/init.d/hysteric state": [ "exec" ] }
+    },
+    "write": {
+      "uci": [ "hysteric" ],
+      "ubus": { "file": [ "exec" ] },
+      "file": {
+        "/etc/init.d/hysteric start": [ "exec" ],
+        "/etc/init.d/hysteric stop": [ "exec" ]
+      }
+    }
+  }
+}

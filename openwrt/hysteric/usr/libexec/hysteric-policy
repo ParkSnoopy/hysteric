@@ -1,0 +1,82 @@
+#!/bin/sh
+# Reserve one mark bit and policy table. Never flush the router's ruleset.
+set -eu
+umask 077
+run=/var/run/hysteric
+rule() {
+	ip -4 rule "$1" pref 10903 fwmark 0x40000/0x40000 lookup 10903 protocol 242
+}
+route() {
+	ip -4 route "$1" local default dev lo table 10903 proto 242
+}
+cleanup() {
+	if [ -s "$run/table" ]; then
+		read -r table < "$run/table"
+		case "$table" in hyst_[0-9a-f]*) ;; *) return 1 ;; esac
+		nft delete table inet "$table" || return 1
+		rm "$run/table"
+	fi
+	if [ -f "$run/rule" ]; then
+		rule del || return 1
+		rm "$run/rule"
+	fi
+	if [ -f "$run/route" ]; then
+		route del || return 1
+		rm "$run/route"
+	fi
+	rm -f "$run/status" "$run/status.new" "$run/ca.pem" "$run/rules" "$run/hysteric"
+	rmdir "$run"
+}
+case "$1" in
+	down) if [ -d "$run" ]; then cleanup; fi; exit 0 ;;
+	up) shift ;;
+	*) exit 2 ;;
+esac
+device=$1
+shift
+case "$device" in ''|lo|*[!a-zA-Z0-9_.-]*) exit 2 ;; esac
+[ "${#device}" -le 15 ]
+[ -z "$(ip -4 rule show pref 10903)" ]
+[ -z "$(ip -4 route show table 10903 2>/dev/null)" ]
+mkdir "$run"
+trap cleanup EXIT
+table=hyst_$(cut -c1-8 /proc/sys/kernel/random/uuid)
+{
+	printf 'create table inet %s\ntable inet %s {\n' "$table" "$table"
+	cat <<'RULES'
+ chain divert {
+  meta l4proto { tcp, udp } tproxy ip to 127.0.0.1:15990 meta mark set meta mark | 0x40000 accept
+  counter drop
+ }
+ chain lan {
+RULES
+	for item do
+		case "$item" in
+			mac:*) value=${item#mac:}; case "$value" in ''|*[!a-fA-F0-9:]*) exit 2 ;; esac
+				printf '  ether saddr %s return\n' "$value" ;;
+			net:*) value=${item#net:}; case "$value" in ''|*[!0-9./]*) exit 2 ;; esac
+				printf '  ip daddr %s return\n' "$value" ;;
+			*) exit 2 ;;
+		esac
+	done
+	cat <<'RULES'
+  meta l4proto { tcp, udp } th dport 53 goto divert
+  fib daddr type { local, broadcast, multicast } return
+  ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255 } return
+  ip6 daddr { fe80::/10, fc00::/7, ff00::/8 } return
+  goto divert
+ }
+ chain prerouting {
+  type filter hook prerouting priority mangle - 1; policy accept;
+RULES
+	printf '  iifname "%s" jump lan\n }\n' "$device"
+	printf ' chain guard {\n  type filter hook forward priority -1; policy accept;\n  iifname "%s" meta mark & 0x40000 != 0 drop\n }\n}\n' "$device"
+} > "$run/rules"
+nft -c -f "$run/rules"
+route add
+: > "$run/route"
+rule add
+: > "$run/rule"
+nft -f "$run/rules"
+printf '%s\n' "$table" > "$run/table"
+trap - EXIT

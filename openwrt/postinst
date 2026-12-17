@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -z "$IPKG_INSTROOT" ] || exit 0
+chmod 600 /etc/config/hysteric || exit 1
+/etc/init.d/hysteric enable
