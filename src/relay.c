@@ -54,7 +54,8 @@ struct connection {
 
 static uint64_t now(void) {
   struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
+  if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
+    abort();
   return (uint64_t)t.tv_sec * NGTCP2_SECONDS + (uint64_t)t.tv_nsec;
 }
 
@@ -79,6 +80,8 @@ static size_t put_address(uint8_t *p, const char *addr) {
   if (n >= 64)
     p[i++] = (uint8_t)(0x40 | (n >> 8));
   p[i++] = (uint8_t)n;
+  // The wire field is length-prefixed, not a C string.
+  // NOLINTNEXTLINE(bugprone-not-null-terminated-result)
   memcpy(p + i, addr, n);
   return i + n;
 }
@@ -165,7 +168,7 @@ static int datagram(ngtcp2_conn *, uint32_t, const uint8_t *p, size_t n,
     c->parts.count = count;
     memcpy(c->parts.addr, addr, len + 1);
   }
-  if (strcmp(addr, c->parts.addr) || c->parts.length[index] ||
+  if (strcmp(addr, c->parts.addr) != 0 || c->parts.length[index] ||
       n > MESSAGE - c->parts.size)
     return 0;
   c->parts.offset[index] = (uint16_t)c->parts.size;
@@ -284,7 +287,7 @@ static int headers_done(nghttp3_conn *, int64_t id, int, void *arg, void *) {
   if (id == c->auth && c->phase == AUTH) {
     c->phase = c->ok ? ACCEPTED : FAILED;
     if (!c->ok)
-      fputs("Hysteria authentication failed\n", stderr);
+      (void)fputs("Hysteria authentication failed\n", stderr);
   }
   return 0;
 }
@@ -294,7 +297,7 @@ static int authenticate(struct connection *c) {
   const unsigned char *proto = NULL;
   unsigned len = 0;
   wolfSSL_get0_alpn_selected(c->tls, &proto, &len);
-  if (len != 2 || memcmp(proto, "h3", 2))
+  if (len != 2 || memcmp(proto, "h3", 2) != 0)
     return -1;
   if (ngtcp2_conn_open_uni_stream(c->q, &control, NULL) ||
       ngtcp2_conn_open_uni_stream(c->q, &enc, NULL) ||
@@ -337,7 +340,7 @@ static int begin(struct connection *c) {
   if (c->s->udp >= 0) {
     if (!c->udp || ngtcp2_conn_get_remote_transport_params2(c->q)
                            ->max_datagram_frame_size < FRAME + 3) {
-      fputs("Server did not enable UDP relay\n", stderr);
+      (void)fputs("Server did not enable UDP relay\n", stderr);
       return -1;
     }
     return ready(c);
@@ -353,7 +356,7 @@ static int setup(struct connection *c, WOLFSSL_CTX *ctx) {
                   *list;
   int err = getaddrinfo(s->host, s->port, &hints, &list);
   if (err) {
-    fprintf(stderr, "Server address: %s\n", gai_strerror(err));
+    (void)fprintf(stderr, "Server address: %s\n", gai_strerror(err));
     return -1;
   }
   for (struct addrinfo *a = list; a; a = a->ai_next) {
@@ -399,7 +402,7 @@ static int setup(struct connection *c, WOLFSSL_CTX *ctx) {
   tp.initial_max_streams_uni = 3;
   tp.initial_max_stream_data_uni = 65536;
   tp.initial_max_stream_data_bidi_local = WINDOW;
-  tp.initial_max_data = WINDOW * 2;
+  tp.initial_max_data = WINDOW * 2ULL;
   tp.max_datagram_frame_size = 1200;
   tp.max_idle_timeout = 60 * NGTCP2_SECONDS;
   ngtcp2_cid dcid = {.datalen = 16}, scid = {.datalen = 8};
@@ -412,7 +415,7 @@ static int setup(struct connection *c, WOLFSSL_CTX *ctx) {
   c->ref = (ngtcp2_crypto_conn_ref){.get_conn = get_conn, .user_data = c->q};
   if (ngtcp2_crypto_wolfssl_configure_client_context(ctx) ||
       wolfSSL_CTX_load_verify_locations(ctx, s->ca, NULL) != WOLFSSL_SUCCESS) {
-    fputs("Cannot load TLS trust anchors\n", stderr);
+    (void)fputs("Cannot load TLS trust anchors\n", stderr);
     return -1;
   }
   wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, NULL);
@@ -540,8 +543,9 @@ static void report(struct gateway *g, uint64_t seconds) {
       out, "{\"pid\":%ld,\"uptime\":%llu,\"upload\":%llu,\"download\":%llu}\n",
       (long)getpid(), (unsigned long long)(seconds - g->started),
       (unsigned long long)g->upload, (unsigned long long)g->download);
-  if (!fclose(out) && bytes > 0)
-    rename("/var/run/hysteric/status.new", "/var/run/hysteric/status");
+  if (fclose(out) || bytes < 0 ||
+      rename("/var/run/hysteric/status.new", "/var/run/hysteric/status"))
+    unlink("/var/run/hysteric/status.new");
 }
 
 static int run(struct connection *c) {
@@ -559,7 +563,7 @@ static int run(struct connection *c) {
     for (;;) {
       ngtcp2_ssize n = compose(c, buf, 1500, ts);
       if (n < 0) {
-        fprintf(stderr, "QUIC write: %s\n", ngtcp2_strerror((int)n));
+        (void)fprintf(stderr, "QUIC write: %s\n", ngtcp2_strerror((int)n));
         return -1;
       }
       if (!n)
@@ -634,8 +638,8 @@ static int run(struct connection *c) {
       int rc =
           ngtcp2_conn_read_pkt(c->q, &c->path, NULL, buf, (size_t)n, now());
       if (rc) {
-        fprintf(stderr, "QUIC read: %s (TLS alert %u)\n", ngtcp2_strerror(rc),
-                ngtcp2_conn_get_tls_alert(c->q));
+        (void)fprintf(stderr, "QUIC read: %s (TLS alert %u)\n",
+                      ngtcp2_strerror(rc), ngtcp2_conn_get_tls_alert(c->q));
         return -1;
       }
     }

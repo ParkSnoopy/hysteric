@@ -13,6 +13,8 @@ static_assert(ATOMIC_INT_LOCK_FREE == 2);
 static atomic_int active;
 
 static void reap(int) {
+  // POSIX permits errno access when the handler restores it before return.
+  // NOLINTNEXTLINE(bugprone-signal-handler,cert-sig30-c)
   int saved = errno;
   while (waitpid(-1, NULL, WNOHANG) > 0)
     --active;
@@ -36,10 +38,9 @@ int main(int argc, char **argv) {
   const char *auth = getenv("HYSTERIC_AUTH");
   if (argc < 4 || argc > 6 || !auth || !*auth || strlen(auth) > 4096 ||
       strpbrk(auth, "\r\n") || !port_number(argv[2]) || !port_number(argv[3])) {
-    fputs("Set HYSTERIC_AUTH. Usage: hysteric [--tproxy DNS_IPV4] HOST PORT "
-          "LOCAL_PORT [TLS_NAME "
-          "[CA_FILE]]\n",
-          stderr);
+    (void)fputs("Set HYSTERIC_AUTH. Usage: hysteric [--tproxy DNS_IPV4] HOST "
+                "PORT LOCAL_PORT [TLS_NAME [CA_FILE]]\n",
+                stderr);
     return 2;
   }
 
@@ -50,7 +51,10 @@ int main(int argc, char **argv) {
                       .auth = auth,
                       .ca = argc > 5 ? argv[5]
                                      : "/etc/ssl/certs/ca-certificates.crt"};
-  signal(SIGPIPE, SIG_IGN);
+  if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+    perror("SIGPIPE");
+    return 1;
+  }
   if (gateway)
     return transparent(&s, (uint16_t)port_number(argv[3]), dns);
   struct sockaddr_in addr = {.sin_family = AF_INET,
@@ -63,7 +67,10 @@ int main(int argc, char **argv) {
     perror("SOCKS5 listen");
     return 1;
   }
-  signal(SIGCHLD, reap);
+  if (signal(SIGCHLD, reap) == SIG_ERR) {
+    perror("SIGCHLD");
+    return 1;
+  }
   pid_t parent = getpid();
   for (;;) {
     s.control = accept(fd, NULL, NULL);

@@ -31,7 +31,9 @@ int transparent(struct session *s, uint16_t port, const char *dns) {
                               .sin_port = htons(port),
                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   s->control = endpoint(SOCK_STREAM, &local, true);
-  if (s->control < 0 || (s->udp = endpoint(SOCK_DGRAM, &local, true)) < 0) {
+  if (s->control >= 0)
+    s->udp = endpoint(SOCK_DGRAM, &local, true);
+  if (s->control < 0 || s->udp < 0) {
     perror("TPROXY listen");
     return 1;
   }
@@ -44,9 +46,9 @@ static bool target(struct session *s, struct sockaddr_in dest) {
       !inet_ntop(AF_INET, &dest.sin_addr, ip, sizeof ip))
     return false;
   unsigned port = ntohs(dest.sin_port);
-  snprintf(s->target, sizeof s->target, "%s:%u",
-           port == 53 ? s->gateway->dns : ip, port);
-  return true;
+  int n = snprintf(s->target, sizeof s->target, "%s:%u",
+                   port == 53 ? s->gateway->dns : ip, port);
+  return n > 0 && (size_t)n < sizeof s->target;
 }
 
 int accept_flow(struct session *s) {
@@ -114,7 +116,7 @@ void deliver(struct session *s, uint32_t id, const char *addr,
     struct mapping *m = &s->gateway->routes[i];
     if (!id || m->id != id || now - m->last >= 60)
       continue;
-    if (!target(s, m->dest) || strcmp(s->target, addr))
+    if (!target(s, m->dest) || strcmp(s->target, addr) != 0)
       return;
     int fd = endpoint(SOCK_DGRAM, &m->dest, false);
     if (fd >= 0) {
