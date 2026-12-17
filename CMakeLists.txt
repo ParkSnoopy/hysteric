@@ -31,3 +31,24 @@ target_link_options(hysteric PRIVATE
 target_compile_definitions(
   hysteric
   PRIVATE $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:_FORTIFY_SOURCE=3>)
+
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  execute_process(
+    COMMAND ${CMAKE_C_COMPILER} -print-resource-dir
+    OUTPUT_VARIABLE clang_resources
+    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  set_property(
+    TARGET hysteric
+    APPEND
+    PROPERTY BUILD_RPATH "$<$<CONFIG:Debug>:${clang_resources}/lib/linux>")
+  target_link_options(hysteric PRIVATE $<$<CONFIG:Debug>:-shared-libsan>
+                      $<$<CONFIG:Debug>:-frtlib-add-rpath>)
+endif()
+
+add_custom_command(
+  TARGET hysteric
+  POST_BUILD
+  COMMENT "Check executable size"
+  COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/size.cmake
+          $<TARGET_FILE:hysteric>
+  VERBATIM)
