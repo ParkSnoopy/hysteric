@@ -23,6 +23,24 @@ and [wolfSSL](../vendor/wolfssl/LICENSING).
 It does not require Go or the Hysteria reference submodule.
 For AddressSanitizer and UndefinedBehaviorSanitizer, use a separate native Debug build without the static toolchain.
 
+## OpenWrt on ARMv7
+
+For a 32-bit ARMv7-A Linux system, use Zig as the C cross-compiler instead of `musl-gcc`.
+Initialize the same submodules as above.
+
+```sh
+cmake -S . -B build/openwrt-armv7 -G Ninja --toolchain cmake/openwrt-armv7.cmake
+cmake --build build/openwrt-armv7
+```
+
+`build/openwrt-armv7/hysteric` is a static, little-endian ARM executable for the Cortex-A9 with the soft-float ABI.
+It is not a firmware image or an OpenWrt package.
+On a compatible OpenWrt system, copy it to `/tmp/hysteric` for a temporary test.
+Run `chmod 755 /tmp/hysteric` on the router.
+Use `/tmp/hysteric` instead of `./build/musl/hysteric` below.
+Supply the credential and any private CA file separately.
+The proxy listens on the router's loopback interface, not the LAN.
+
 ## Run
 
 ```text

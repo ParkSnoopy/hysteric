@@ -431,7 +431,7 @@ static ngtcp2_ssize compose(struct connection *c, uint8_t *buf, size_t cap,
   } else if (c->sent < c->end) {
     size_t pos = c->sent % WINDOW, size = WINDOW - pos;
     if (size > c->end - c->sent)
-      size = c->end - c->sent;
+      size = (size_t)(c->end - c->sent);
     n = ngtcp2_conn_write_stream(c->q, NULL, NULL, buf, cap, &used, 0,
                                  c->stream, c->tx + pos, size, ts);
     if (used >= 0)

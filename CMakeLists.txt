@@ -38,7 +38,9 @@ target_compile_definitions(
   hysteric
   PRIVATE $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:_FORTIFY_SOURCE=3>)
 
-if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND NOT CMAKE_CROSSCOMPILING)
   execute_process(
     COMMAND ${CMAKE_C_COMPILER} -print-resource-dir
     OUTPUT_VARIABLE clang_resources
