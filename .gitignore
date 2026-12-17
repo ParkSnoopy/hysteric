@@ -1,3 +1,6 @@
+# For Local Testing
 .env
 
+# Build Cache
 build/
+node_modules/

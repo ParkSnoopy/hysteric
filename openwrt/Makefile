@@ -13,8 +13,9 @@ SHELL := /bin/bash
 all: hysteric luci-app-hysteric
 
 lint:
-	npx --yes prettier@3.6.2 --check 'luci-app-hysteric/**/*.js' eslint.config.mjs .prettierrc.json
-	npx --yes eslint@9.39.1 --max-warnings=0 luci-app-hysteric
+	bun install --frozen-lockfile --ignore-scripts
+	bun run --bun eslint --max-warnings=0 luci-app-hysteric
+	bun run --bun prettier --check 'luci-app-hysteric/**/*.js' eslint.config.mjs .prettierrc.json
 
 hysteric: DEPS := firewall4 kmod-nft-tproxy kmod-nft-fib ip-full ca-bundle
 hysteric: SCRIPTS := --script post-install:postinst \

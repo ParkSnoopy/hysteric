@@ -6,16 +6,12 @@
 'require ui';
 'require tools.widgets as widgets';
 
-async function service(action) {
-    const result = await fs.exec('/etc/init.d/hysteric', [action]);
+async function service(request) {
+    const result = await request;
     if (result.code !== 0) {
-        throw new Error(
-            _('Service action failed. Check the system log and flow offloading settings.')
-        );
+        throw new Error('Service action failed');
     }
-    if (action === 'state') {
-        return JSON.parse(result.stdout);
-    }
+    return result.stdout;
 }
 
 return view.extend({
@@ -57,7 +53,7 @@ return view.extend({
         cert.rows = 4;
         cert.validate = (id, value) =>
             !value ||
-            /^-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/.test(
+            /^-----BEGIN CERTIFICATE-----\s[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*$/.test(
                 value
             ) ||
             _('Enter one public PEM certificate.');
@@ -111,7 +107,8 @@ return view.extend({
         async function refresh() {
             const request = ++revision;
             try {
-                const state = await service('state');
+                const output = await service(fs.exec('/etc/init.d/hysteric', ['state']));
+                const state = JSON.parse(output);
                 if (request !== revision) {
                     return;
                 }
@@ -152,9 +149,15 @@ return view.extend({
             button.disabled = true;
             revision++;
             try {
-                await service(active ? 'stop' : 'start');
-            } catch (err) {
-                ui.addNotification(null, E('p', {}, err.message), 'error');
+                const request = active
+                    ? fs.exec('/etc/init.d/hysteric', ['stop'])
+                    : fs.exec('/etc/init.d/hysteric', ['start']);
+                await service(request);
+            } catch {
+                const error = _(
+                    'Service action failed. Check the system log and flow offloading settings.'
+                );
+                ui.addNotification(null, E('p', {}, error), 'error');
             } finally {
                 busy = false;
                 await refresh();

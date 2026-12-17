@@ -1,0 +1,11 @@
+{
+    "private": true,
+    "devDependencies": {
+        "@eslint/js": "10.0.1",
+        "eslint": "10.17.0",
+        "eslint-plugin-no-unsanitized": "4.1.5",
+        "eslint-plugin-security": "4.2.1",
+        "eslint-plugin-sonarjs": "4.2.3",
+        "prettier": "3.6.2"
+    }
+}
